@@ -5,7 +5,7 @@ import { SendResult, createEmailProvider } from './email-provider';
 import { RenderedEmail, renderEmail } from './email-template';
 import {
   AUTOMATIONS_COLLECTION, OrderEmailContext, OrderEmailEvent, OrderEmailTemplate, ORDER_EMAILS_LOG, ORDER_EMAIL_EVENTS, SAMPLE_CONTEXT,
-  eventForStatus, fillOrderVariables, isOrderEmailEvent, mergeTemplate, orderEmailContext,
+  eventForOrder, fillOrderVariables, isOrderEmailEvent, orderEmailContext, resolveTemplates,
 } from './order-emails';
 import { isValidEmail } from './recipients';
 
@@ -63,7 +63,7 @@ export class OrderEmailService {
     if (!orderSnap.exists) return { status: 'skipped', event: onlyEvent ?? null, reason: 'order_not_found' };
     const order = orderSnap.data() as Record<string, any>;
 
-    const event = eventForStatus(order.status);
+    const event = eventForOrder(order);
     if (!event || (onlyEvent && event !== onlyEvent)) return { status: 'skipped', event: onlyEvent ?? event, reason: 'no_event' };
 
     const template = await this.loadTemplate(event);
@@ -128,11 +128,12 @@ export class OrderEmailService {
     return this.send(to, rendered, event);
   }
 
-  /** Las cuatro plantillas tal como se usarían ahora (lo guardado sobre lo de por defecto). */
+  /** Las plantillas tal como se usarían ahora (lo guardado sobre lo de por defecto). */
   async listTemplates(): Promise<Record<OrderEmailEvent, OrderEmailTemplate & { customized: boolean }>> {
     const snap = await getFirestore().collection(AUTOMATIONS_COLLECTION).get();
     const stored = new Map(snap.docs.map(d => [d.id, d.data()]));
-    return Object.fromEntries(ORDER_EMAIL_EVENTS.map(e => [e, { ...mergeTemplate(e, stored.get(e)), customized: stored.has(e) }])) as any;
+    const templates = resolveTemplates(stored);
+    return Object.fromEntries(ORDER_EMAIL_EVENTS.map(e => [e, { ...templates[e], customized: stored.has(e) }])) as any;
   }
 
   async listLog(limit = 50): Promise<OrderEmailLogEntry[]> {
@@ -142,8 +143,8 @@ export class OrderEmailService {
   }
 
   private async loadTemplate(event: OrderEmailEvent): Promise<OrderEmailTemplate> {
-    const snap = await getFirestore().collection(AUTOMATIONS_COLLECTION).doc(event).get();
-    return mergeTemplate(event, snap.exists ? snap.data() : undefined);
+    const snap = await getFirestore().collection(AUTOMATIONS_COLLECTION).get();
+    return resolveTemplates(new Map(snap.docs.map(d => [d.id, d.data()])))[event];
   }
 
   private render(template: OrderEmailTemplate, ctx: OrderEmailContext, postalAddress: string): RenderedEmail {
@@ -168,7 +169,7 @@ export class OrderEmailService {
 
   private parseInput(input: unknown): { event: OrderEmailEvent; template: OrderEmailTemplate } {
     const event = (input as any)?.event;
-    if (!isOrderEmailEvent(event)) throw new BadRequestException('Evento no válido (paid, en_produccion, enviado, entregado).');
+    if (!isOrderEmailEvent(event)) throw new BadRequestException(`Evento no válido (${ORDER_EMAIL_EVENTS.join(', ')}).`);
     const subject = String((input as any)?.subject || '').trim();
     const body = String((input as any)?.body || '');
     if (!subject) throw new BadRequestException('Escribe un asunto.');
